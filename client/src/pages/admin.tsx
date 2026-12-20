@@ -1,21 +1,162 @@
+import { FormEvent, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
-import { ArrowLeft, Trash2, Calendar, User, Truck, Zap, Loader2 } from "lucide-react";
+import { ArrowLeft, Trash2, Calendar, User, Truck, Zap, Loader2, LogOut, Lock } from "lucide-react";
 import { Link } from "wouter";
 import { format } from "date-fns";
 import type { Reservation } from "@shared/schema";
+
+type AdminSession = {
+  authenticated: boolean;
+  unavailable?: boolean;
+};
+
+function AdminLogin({
+  unavailable,
+  onLoggedIn,
+}: {
+  unavailable?: boolean;
+  onLoggedIn: () => void;
+}) {
+  const { toast } = useToast();
+  const [password, setPassword] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const handleSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    setIsSubmitting(true);
+    try {
+      const res = await fetch("/api/admin/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ password }),
+      });
+
+      if (res.status === 503) {
+        toast({
+          title: "Admin login unavailable",
+          description: "Admin authentication is not configured on the server.",
+          variant: "destructive",
+        });
+        return;
+      }
+
+      if (!res.ok) {
+        toast({
+          title: "Login failed",
+          description: "Invalid admin password.",
+          variant: "destructive",
+        });
+        return;
+      }
+
+      setPassword("");
+      onLoggedIn();
+    } catch {
+      toast({
+        title: "Login failed",
+        description: "Unable to reach the admin login service.",
+        variant: "destructive",
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-background flex items-center justify-center px-4">
+      <Card className="w-full max-w-md">
+        <CardHeader>
+          <CardTitle className="flex items-center space-x-2">
+            <Lock className="w-5 h-5 text-primary" />
+            <span>Admin Login</span>
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          {unavailable ? (
+            <p className="text-sm text-muted-foreground mb-4">
+              Admin authentication is not configured. Set ADMIN_PASSWORD and ADMIN_SESSION_SECRET on the server.
+            </p>
+          ) : (
+            <p className="text-sm text-muted-foreground mb-4">
+              Sign in to view and manage reservation inquiries.
+            </p>
+          )}
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div className="space-y-2">
+              <Label htmlFor="admin-password">Password</Label>
+              <Input
+                id="admin-password"
+                type="password"
+                autoComplete="current-password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                data-testid="input-admin-password"
+                disabled={unavailable || isSubmitting}
+              />
+            </div>
+            <Button
+              type="submit"
+              className="w-full"
+              disabled={unavailable || isSubmitting || password.length === 0}
+              data-testid="button-admin-login"
+            >
+              {isSubmitting ? (
+                <>
+                  <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                  Signing in...
+                </>
+              ) : (
+                "Sign in"
+              )}
+            </Button>
+          </form>
+          <div className="mt-4">
+            <Link href="/" className="inline-flex">
+              <Button variant="outline" data-testid="link-home">
+                <ArrowLeft className="w-4 h-4 mr-2" />
+                Back to Home
+              </Button>
+            </Link>
+          </div>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
 
 export default function Admin() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
+  const { data: session, isLoading: sessionLoading } = useQuery<AdminSession>({
+    queryKey: ["/api/admin/me"],
+    queryFn: async () => {
+      const res = await fetch("/api/admin/me", { credentials: "include" });
+      if (res.status === 401) {
+        return { authenticated: false };
+      }
+      if (res.status === 503) {
+        return { authenticated: false, unavailable: true };
+      }
+      if (!res.ok) {
+        throw new Error("Failed to check admin session");
+      }
+      return res.json();
+    },
+  });
+
   const { data: reservations, isLoading } = useQuery<Reservation[]>({
     queryKey: ["/api/reservations"],
+    enabled: Boolean(session?.authenticated),
   });
 
   const deleteMutation = useMutation({
@@ -38,11 +179,43 @@ export default function Admin() {
     },
   });
 
+  const logoutMutation = useMutation({
+    mutationFn: async () => {
+      await apiRequest("POST", "/api/admin/logout");
+    },
+    onSuccess: () => {
+      queryClient.setQueryData(["/api/admin/me"], { authenticated: false });
+      queryClient.removeQueries({ queryKey: ["/api/reservations"] });
+    },
+  });
+
   const handleDelete = (id: string) => {
     if (confirm("Are you sure you want to delete this reservation?")) {
       deleteMutation.mutate(id);
     }
   };
+
+  if (sessionLoading) {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center">
+        <div className="flex items-center space-x-2">
+          <Loader2 className="w-6 h-6 animate-spin" />
+          <span>Checking admin session...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!session?.authenticated) {
+    return (
+      <AdminLogin
+        unavailable={session?.unavailable}
+        onLoggedIn={() => {
+          queryClient.invalidateQueries({ queryKey: ["/api/admin/me"] });
+        }}
+      />
+    );
+  }
 
   if (isLoading) {
     return (
@@ -63,12 +236,23 @@ export default function Admin() {
             <h1 className="text-3xl font-bold text-foreground font-serif">Admin Dashboard</h1>
             <p className="text-muted-foreground">Manage RV park inquiries</p>
           </div>
-          <Link href="/" className="inline-flex">
-            <Button variant="outline" data-testid="link-home">
-              <ArrowLeft className="w-4 h-4 mr-2" />
-              Back to Home
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              onClick={() => logoutMutation.mutate()}
+              disabled={logoutMutation.isPending}
+              data-testid="button-admin-logout"
+            >
+              <LogOut className="w-4 h-4 mr-2" />
+              Log out
             </Button>
-          </Link>
+            <Link href="/" className="inline-flex">
+              <Button variant="outline" data-testid="link-home">
+                <ArrowLeft className="w-4 h-4 mr-2" />
+                Back to Home
+              </Button>
+            </Link>
+          </div>
         </div>
 
         <div className="mb-6">
@@ -194,7 +378,7 @@ export default function Admin() {
                         <span className="text-muted-foreground">RV:</span> {[reservation.rvYear, reservation.rvMake, reservation.rvModel].filter(Boolean).join(' ')}
                       </div>
                     )}
-                    {reservation.slideOuts !== undefined && reservation.slideOuts > 0 && (
+                    {(reservation.slideOuts ?? 0) > 0 && (
                       <div data-testid={`text-slide-outs-${reservation.id}`}>
                         <span className="text-muted-foreground">Slide-outs:</span> {reservation.slideOuts}
                       </div>
