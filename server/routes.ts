@@ -1,31 +1,15 @@
-import type { Express, Request, Response, NextFunction } from "express";
+import type { Express, Request, Response } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
 import { insertReservationSchema, insertBlogPostSchema } from "@shared/schema";
 import { z } from "zod";
-
-function requireApiKey(req: Request, res: Response, next: NextFunction) {
-  const authHeader = req.headers.authorization;
-  const apiKey = process.env.BLOG_API_KEY;
-
-  if (!apiKey) {
-    res.status(500).json({ message: "Blog API key not configured" });
-    return;
-  }
-
-  if (!authHeader || !authHeader.startsWith("Bearer ")) {
-    res.status(401).json({ message: "Missing or invalid Authorization header. Use: Bearer <API_KEY>" });
-    return;
-  }
-
-  const token = authHeader.slice(7);
-  if (token !== apiKey) {
-    res.status(403).json({ message: "Invalid API key" });
-    return;
-  }
-
-  next();
-}
+import {
+  isAdminAuthConfigured,
+  requireAdmin,
+  requireBlogApiKey,
+  requireMonitorToken,
+  timingSafeEqualString,
+} from "./auth";
 
 // Function to send webhook to Lindy.ai
 async function notifyLindy(reservationData: any) {
@@ -113,8 +97,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Send notification to Lindy.ai (non-blocking)
       notifyLindy(reservation).catch(console.error);
-      
-      res.status(201).json(reservation);
+
+      res.status(201).json({
+        message: "Reservation request submitted",
+        id: reservation.id,
+        createdAt: reservation.createdAt,
+      });
     } catch (error) {
       if (error instanceof z.ZodError) {
         res.status(400).json({ 
@@ -129,8 +117,74 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  app.post("/api/admin/login", async (req: Request, res: Response) => {
+    if (!isAdminAuthConfigured()) {
+      res.status(503).json({ message: "Admin authentication is not configured" });
+      return;
+    }
+
+    const password =
+      typeof req.body?.password === "string" ? req.body.password : "";
+    const expected = process.env.ADMIN_PASSWORD as string;
+
+    if (!timingSafeEqualString(password, expected)) {
+      res.status(401).json({ message: "Invalid credentials" });
+      return;
+    }
+
+    req.session.isAdmin = true;
+    req.session.save((error) => {
+      if (error) {
+        res.status(500).json({ message: "Failed to create session" });
+        return;
+      }
+      res.json({ authenticated: true });
+    });
+  });
+
+  app.post("/api/admin/logout", (req: Request, res: Response) => {
+    req.session.destroy((error) => {
+      if (error) {
+        res.status(500).json({ message: "Failed to log out" });
+        return;
+      }
+      res.clearCookie("evadale.sid");
+      res.json({ authenticated: false });
+    });
+  });
+
+  app.get("/api/admin/me", requireAdmin, (req: Request, res: Response) => {
+    res.json({ authenticated: true });
+  });
+
+  app.get(
+    "/api/monitor/reservations",
+    requireMonitorToken,
+    async (_req, res) => {
+      try {
+        const reservations = await storage.getReservations();
+        const summaries = reservations.map((reservation) => ({
+          id: reservation.id,
+          createdAt: reservation.createdAt
+            ? new Date(reservation.createdAt).toISOString()
+            : null,
+        }));
+
+        res.json({
+          count: summaries.length,
+          latestCreatedAt: summaries[0]?.createdAt ?? null,
+          reservations: summaries,
+        });
+      } catch (error) {
+        res.status(500).json({
+          message: "Failed to fetch reservation monitor data",
+        });
+      }
+    },
+  );
+
   // Get all reservations (for admin)
-  app.get("/api/reservations", async (req, res) => {
+  app.get("/api/reservations", requireAdmin, async (req, res) => {
     try {
       const reservations = await storage.getReservations();
       res.json(reservations);
@@ -142,7 +196,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get specific reservation
-  app.get("/api/reservations/:id", async (req, res) => {
+  app.get("/api/reservations/:id", requireAdmin, async (req, res) => {
     try {
       const reservation = await storage.getReservation(req.params.id);
       if (!reservation) {
@@ -158,7 +212,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Delete reservation
-  app.delete("/api/reservations/:id", async (req, res) => {
+  app.delete("/api/reservations/:id", requireAdmin, async (req, res) => {
     try {
       const deleted = await storage.deleteReservation(req.params.id);
       if (!deleted) {
@@ -199,7 +253,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // ---- Blog API (requires API key) ----
 
-  app.post("/api/blog", requireApiKey, async (req, res) => {
+  app.post("/api/blog", requireBlogApiKey, async (req, res) => {
     try {
       const data = insertBlogPostSchema.parse(req.body);
       const post = await storage.createBlogPost(data);
@@ -213,7 +267,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.put("/api/blog/:id", requireApiKey, async (req, res) => {
+  app.put("/api/blog/:id", requireBlogApiKey, async (req, res) => {
     try {
       const updateSchema = insertBlogPostSchema.partial().omit({ publishedAt: true });
       const validatedData = updateSchema.parse(req.body);
@@ -232,7 +286,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.delete("/api/blog/:id", requireApiKey, async (req, res) => {
+  app.delete("/api/blog/:id", requireBlogApiKey, async (req, res) => {
     try {
       const deleted = await storage.deleteBlogPost(req.params.id);
       if (!deleted) {

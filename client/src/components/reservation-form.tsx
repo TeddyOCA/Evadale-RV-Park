@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -221,7 +221,6 @@ export function LeadCaptureForm({ onLeadCaptured }: { onLeadCaptured?: () => voi
 function OnboardingForm({ leadData, onComplete }: { leadData: LeadData; onComplete: () => void }) {
   const [currentStep, setCurrentStep] = useState(1);
   const { toast } = useToast();
-  const queryClient = useQueryClient();
 
   const form = useForm<OnboardingData>({
     resolver: zodResolver(onboardingSchema),
@@ -258,7 +257,6 @@ function OnboardingForm({ leadData, onComplete }: { leadData: LeadData; onComple
       return await apiRequest("POST", "/api/reservations", data);
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/reservations"] });
       onComplete();
       toast({
         title: "Reservation Request Submitted!",
