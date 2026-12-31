@@ -78,10 +78,37 @@ export const blogPosts = pgTable("blog_posts", {
   createdAt: timestamp("created_at").defaultNow(),
 });
 
-export const insertReservationSchema = createInsertSchema(reservations).omit({
-  id: true,
-  createdAt: true,
-});
+const trimmedText = (max: number) => z.string().trim().min(1).max(max);
+const optionalTrimmedText = (max: number) =>
+  z.string().trim().max(max).optional().nullable();
+
+export const insertReservationSchema = createInsertSchema(reservations)
+  .omit({
+    id: true,
+    createdAt: true,
+  })
+  .extend({
+    firstName: trimmedText(80),
+    lastName: trimmedText(80),
+    email: z.string().trim().email().max(254),
+    phone: z.string().trim().min(7).max(30),
+    mailingAddress: trimmedText(300),
+    checkIn: z.string().trim().min(8).max(32),
+    numberOfGuests: z.number().int().min(1).max(20),
+    emergencyContact1Name: trimmedText(120),
+    emergencyContact1Relationship: trimmedText(80),
+    emergencyContact1Phone: z.string().trim().min(7).max(30),
+    rvType: trimmedText(40),
+    rvLength: z.number().int().min(1).max(80),
+    rvMake: optionalTrimmedText(80),
+    rvModel: optionalTrimmedText(80),
+    rvYear: optionalTrimmedText(8),
+    slideOuts: z.number().int().min(0).max(10).optional().nullable(),
+    powerService: trimmedText(20),
+    generatorType: optionalTrimmedText(80),
+    generatorWattage: z.number().int().min(0).max(50000).optional().nullable(),
+    specialRequests: optionalTrimmedText(2000),
+  });
 
 export const insertBlogPostSchema = createInsertSchema(blogPosts).omit({
   id: true,

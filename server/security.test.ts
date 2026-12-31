@@ -262,4 +262,168 @@ describe("reservation and admin security", () => {
     ]);
     assertNoPii(body);
   });
+
+  test("security headers are present and X-Powered-By is removed", async () => {
+    const response = await fetch(`${baseUrl}/api/admin/me`);
+    assert.equal(response.headers.get("x-powered-by"), null);
+    assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(response.headers.get("x-frame-options"), "DENY");
+    assert.equal(
+      response.headers.get("referrer-policy"),
+      "strict-origin-when-cross-origin",
+    );
+  });
+
+  test("reservation validation rejects oversized and out-of-range fields", async () => {
+    const tooLong = await fetch(`${baseUrl}/api/reservations`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Forwarded-For": "203.0.113.10",
+      },
+      body: JSON.stringify({
+        ...sampleReservation,
+        firstName: "A".repeat(200),
+      }),
+    });
+    assert.equal(tooLong.status, 400);
+
+    const badGuests = await fetch(`${baseUrl}/api/reservations`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Forwarded-For": "203.0.113.10",
+      },
+      body: JSON.stringify({
+        ...sampleReservation,
+        numberOfGuests: -3,
+      }),
+    });
+    assert.equal(badGuests.status, 400);
+  });
+
+  test("honeypot submissions do not create a reservation", async () => {
+    const before = await fetch(`${baseUrl}/api/monitor/reservations`, {
+      headers: { Authorization: `Bearer ${process.env.MONITOR_API_TOKEN}` },
+    });
+    const beforeBody = await before.json();
+
+    const response = await fetch(`${baseUrl}/api/reservations`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Forwarded-For": "203.0.113.11",
+      },
+      body: JSON.stringify({
+        ...sampleReservation,
+        email: "honeypot@example.com",
+        website: "https://spam.example",
+      }),
+    });
+    assert.equal(response.status, 201);
+
+    const after = await fetch(`${baseUrl}/api/monitor/reservations`, {
+      headers: { Authorization: `Bearer ${process.env.MONITOR_API_TOKEN}` },
+    });
+    const afterBody = await after.json();
+    assert.equal(afterBody.count, beforeBody.count);
+  });
+
+  test("reservation create logs no guest PII", async () => {
+    const lines: string[] = [];
+    const originalLog = console.log;
+    const originalError = console.error;
+    console.log = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+    console.error = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+
+    try {
+      const response = await fetch(`${baseUrl}/api/reservations`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Forwarded-For": "203.0.113.12",
+        },
+        body: JSON.stringify({
+          ...sampleReservation,
+          email: "log-check@example.com",
+        }),
+      });
+      assert.equal(response.status, 201);
+      const body = await response.json();
+      const joined = lines.join("\n");
+      for (const needle of [...piiNeedles, "log-check@example.com"]) {
+        assert.equal(
+          joined.includes(needle),
+          false,
+          `Server logs leaked PII value: ${needle}`,
+        );
+      }
+      assert.equal(joined.includes(body.id), true);
+    } finally {
+      console.log = originalLog;
+      console.error = originalError;
+    }
+  });
+
+  test("reservation submissions are rate limited per IP", async () => {
+    const ip = "203.0.113.20";
+    let lastStatus = 0;
+    for (let i = 0; i < 9; i += 1) {
+      const response = await fetch(`${baseUrl}/api/reservations`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Forwarded-For": ip,
+        },
+        body: JSON.stringify({
+          ...sampleReservation,
+          email: `rate-${i}@example.com`,
+        }),
+      });
+      lastStatus = response.status;
+      if (i < 8) {
+        assert.equal(response.status, 201);
+      }
+    }
+    assert.equal(lastStatus, 429);
+  });
+
+  test("admin login locks out after repeated failures", async () => {
+    const ip = "203.0.113.30";
+    for (let i = 0; i < 5; i += 1) {
+      const failed = await fetch(`${baseUrl}/api/admin/login`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Forwarded-For": ip,
+        },
+        body: JSON.stringify({ password: "wrong-password" }),
+      });
+      assert.equal(failed.status, 401);
+    }
+
+    const locked = await fetch(`${baseUrl}/api/admin/login`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Forwarded-For": ip,
+      },
+      body: JSON.stringify({ password: process.env.ADMIN_PASSWORD }),
+    });
+    assert.equal(locked.status, 429);
+
+    const otherIp = await fetch(`${baseUrl}/api/admin/login`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Forwarded-For": "203.0.113.31",
+      },
+      body: JSON.stringify({ password: process.env.ADMIN_PASSWORD }),
+    });
+    assert.equal(otherIp.status, 200);
+  });
 });

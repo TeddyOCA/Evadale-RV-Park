@@ -1,6 +1,7 @@
 import express, { type Request, Response, NextFunction } from "express";
 import { configureAuth } from "./auth";
 import { registerRoutes } from "./routes";
+import { configureSecurityHeaders } from "./security-headers";
 import { setupVite, serveStatic, log } from "./vite";
 import type { Server } from "http";
 
@@ -8,8 +9,9 @@ export async function createApp(options?: {
   serveClient?: boolean;
 }): Promise<{ app: express.Express; server: Server }> {
   const app = express();
-  app.use(express.json());
-  app.use(express.urlencoded({ extended: false }));
+  configureSecurityHeaders(app);
+  app.use(express.json({ limit: "32kb" }));
+  app.use(express.urlencoded({ extended: false, limit: "32kb" }));
   configureAuth(app);
 
   app.use((req, res, next) => {
@@ -30,10 +32,12 @@ export async function createApp(options?: {
 
   app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
     const status = err.status || err.statusCode || 500;
-    const message = err.message || "Internal Server Error";
+    const message =
+      status === 413 ? "Request body too large" : err.message || "Internal Server Error";
 
-    res.status(status).json({ message });
-    throw err;
+    if (!res.headersSent) {
+      res.status(status).json({ message });
+    }
   });
 
   const serveClient = options?.serveClient ?? true;

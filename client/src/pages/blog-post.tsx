@@ -10,6 +10,36 @@ function formatDate(dateStr: string): string {
   return date.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
 }
 
+function renderInlineMarkdown(text: string): Array<string | JSX.Element> {
+  const nodes: Array<string | JSX.Element> = [];
+  const pattern = /\*\*(.+?)\*\*|\*(.+?)\*/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let key = 0;
+
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      nodes.push(text.slice(lastIndex, match.index));
+    }
+    if (match[1] !== undefined) {
+      nodes.push(
+        <strong key={`b-${key++}`} className="text-foreground font-bold">
+          {match[1]}
+        </strong>,
+      );
+    } else if (match[2] !== undefined) {
+      nodes.push(<em key={`i-${key++}`}>{match[2]}</em>);
+    }
+    lastIndex = match.index + match[0].length;
+  }
+
+  if (lastIndex < text.length) {
+    nodes.push(text.slice(lastIndex));
+  }
+
+  return nodes;
+}
+
 function MarkdownContent({ content }: { content: string }) {
   const lines = content.split('\n');
   const elements: JSX.Element[] = [];
@@ -77,11 +107,10 @@ function MarkdownContent({ content }: { content: string }) {
     } else if (line.trim() === '') {
       elements.push(<div key={i} className="h-2" />);
     } else {
-      const formatted = line
-        .replace(/\*\*(.+?)\*\*/g, '<strong class="text-foreground font-bold">$1</strong>')
-        .replace(/\*(.+?)\*/g, '<em>$1</em>');
       elements.push(
-        <p key={i} className="text-muted-foreground leading-relaxed mb-3" dangerouslySetInnerHTML={{ __html: formatted }} />
+        <p key={i} className="text-muted-foreground leading-relaxed mb-3">
+          {renderInlineMarkdown(line)}
+        </p>
       );
     }
     i++;
