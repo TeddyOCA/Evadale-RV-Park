@@ -220,6 +220,7 @@ export function LeadCaptureForm({ onLeadCaptured }: { onLeadCaptured?: () => voi
 
 function OnboardingForm({ leadData, onComplete }: { leadData: LeadData; onComplete: () => void }) {
   const [currentStep, setCurrentStep] = useState(1);
+  const [website, setWebsite] = useState("");
   const { toast } = useToast();
 
   const form = useForm<OnboardingData>({
@@ -253,7 +254,7 @@ function OnboardingForm({ leadData, onComplete }: { leadData: LeadData; onComple
   });
 
   const createReservationMutation = useMutation({
-    mutationFn: async (data: InsertReservation) => {
+    mutationFn: async (data: InsertReservation & { website?: string }) => {
       return await apiRequest("POST", "/api/reservations", data);
     },
     onSuccess: () => {
@@ -264,12 +265,14 @@ function OnboardingForm({ leadData, onComplete }: { leadData: LeadData; onComple
       });
     },
     onError: (error) => {
+      const message = error instanceof Error ? error.message : "";
       toast({
         title: "Error",
-        description: "Failed to submit. Please try again.",
+        description: message.startsWith("429:")
+          ? "Too many requests. Please wait a few minutes and try again."
+          : "Failed to submit. Please try again.",
         variant: "destructive",
       });
-      console.error("Reservation error:", error);
     },
   });
 
@@ -304,12 +307,13 @@ function OnboardingForm({ leadData, onComplete }: { leadData: LeadData; onComple
 
   const onSubmit = async (data: OnboardingData) => {
     const { smsConsent, ...rest } = data;
-    const fullData: InsertReservation = {
+    const fullData: InsertReservation & { website: string } = {
       ...rest,
       firstName: leadData.firstName,
       lastName: leadData.lastName,
       phone: leadData.phone,
       email: leadData.email,
+      website,
     };
     createReservationMutation.mutate(fullData);
   };
@@ -334,6 +338,18 @@ function OnboardingForm({ leadData, onComplete }: { leadData: LeadData; onComple
       </div>
 
       <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-5">
+        <div className="absolute -left-[9999px] h-0 w-0 overflow-hidden" aria-hidden="true">
+          <label htmlFor="reservation-website">Website</label>
+          <input
+            id="reservation-website"
+            name="website"
+            type="text"
+            tabIndex={-1}
+            autoComplete="off"
+            value={website}
+            onChange={(event) => setWebsite(event.target.value)}
+          />
+        </div>
         {currentStep === 1 && (
           <div className="space-y-5" data-testid="step-rv-info">
             <h4 className="text-lg font-bold text-gray-900 flex items-center gap-2">

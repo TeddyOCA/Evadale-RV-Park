@@ -49,6 +49,15 @@ function AdminLogin({
         return;
       }
 
+      if (res.status === 429) {
+        toast({
+          title: "Too many login attempts",
+          description: "Please wait a few minutes and try again.",
+          variant: "destructive",
+        });
+        return;
+      }
+
       if (!res.ok) {
         toast({
           title: "Login failed",
